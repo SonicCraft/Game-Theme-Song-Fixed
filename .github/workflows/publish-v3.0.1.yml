@@ -1,0 +1,37 @@
+name: Publish verified Game Theme Song Fixed v3.0.1
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'release-assets/v3.0.1/com.bamboofury.game-theme-song.star'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@v4
+      - name: Verify version and exact release asset
+        shell: bash
+        run: |
+          node scripts/version-sync.mjs --check
+          echo 'b249f6d8555b555407631efbcbe96f9efe6a6719d5d85e6892ac13216929dfe0  release-assets/v3.0.1/com.bamboofury.game-theme-song.star' | sha256sum -c -
+      - name: Publish the tested v3.0.1 package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v3.0.1 >/dev/null 2>&1; then
+            echo 'v3.0.1 release already exists; leaving it unchanged.'
+          else
+            gh release create v3.0.1 \
+              release-assets/v3.0.1/com.bamboofury.game-theme-song.star \
+              --target "$GITHUB_SHA" \
+              --title 'Game Theme Song Fixed v3.0.1' \
+              --notes-file RELEASE-NOTES-v3.0.1.md
+          fi

@@ -2,8 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { DialogBody, DialogBodyText, DialogButton, DialogButtonSecondary, DialogHeader, SliderField } from 'millennium';
 import { MdMusicNote, MdSkipNext, MdStop, MdCheckCircle, MdSettings, MdLibraryMusic, MdSearch, MdSportsEsports, MdUploadFile, MdDeleteOutline, MdLink } from 'react-icons/md';
 import { warn } from './log';
+import { explainYoutubeFailure } from './youtubeDiagnostics';
 import { t, setLocalizationEnabled } from './i18n';
-import { getBackendSettings, setBackendSetting, getCacheInfo, getCustomList, clearFallbackMusic, exportCollection, importCollection, setYouTubeCustomMusic, youtubeV20Search, youtubeV20Assign, youtubeV20Preview, youtubeV20PreviewClear, youtubeV20PreviewClearSession, setYouTubeFallbackMusic } from './api';
+import { getBackendSettings, setBackendSetting, getCacheInfo, getCustomList, clearFallbackMusic, exportCollection, importCollection, setYouTubeCustomMusic, youtubeV20Search, youtubeV20Assign, youtubeV20Preview, youtubeV20PreviewClear, youtubeV20PreviewClearSession, setYouTubeFallbackMusic, getYtDlpStatus, updateYtDlp, installYtDlp } from './api';
 import { readFileBase64 } from './base64';
 import { ACCEPT_EXTS, MAX_UPLOAD_BYTES, uploadCustomMusic, uploadFallbackMusic } from '../settings/library';
 import {
@@ -208,15 +209,7 @@ function NowPlayingTab(): React.JSX.Element {
       const raw = await setYouTubeCustomMusic(appId, gameName, url);
       const response = (typeof raw === 'string' ? JSON.parse(raw) : raw) as {ok?: boolean; title?: string; error?: string};
       if (!response?.ok) {
-        const reasons: Record<string, string> = {
-          yt_dlp_missing: 'yt-dlp is missing. Install it with winget install yt-dlp.yt-dlp, then restart Steam.',
-          invalid_youtube_url: 'Please use a direct YouTube video, Shorts, or youtu.be link.',
-          windows_only: 'This build currently supports YouTube downloads on Windows only.',
-          download_failed: 'Download failed. Check that the video is public and playable, and update yt-dlp.',
-          file_size_invalid: 'The resulting audio must be between 1 KB and 50 MB.',
-          exec_unsupported: 'This version of Millennium does not support command execution.',
-        };
-        setYoutubeError(reasons[response?.error ?? ''] ?? `Could not assign YouTube song: ${response?.error ?? 'unknown error'}`);
+        setYoutubeError(explainYoutubeFailure(response?.error));
         return;
       }
       try {
@@ -323,8 +316,7 @@ function NowPlayingTab(): React.JSX.Element {
       if (!result?.ok || typeof result.url !== 'string') {
         setV20PreviewMessage(null);
         const errorCode = String(result?.error ?? 'unknown error');
-        setV20Error('Preview unavailable: ' + errorCode +
-          (errorCode.includes('ffmpeg') ? '. Install FFmpeg and restart Steam.' : ''));
+        setV20Error('Preview unavailable: ' + explainYoutubeFailure(errorCode));
         return;
       }
       const audio = v20AudioRef.current;
@@ -369,7 +361,7 @@ function NowPlayingTab(): React.JSX.Element {
       const raw = await youtubeV20Search(ctx.appId, ctx.gameName, customQuery.trim());
       const result = typeof raw === 'string' ? JSON.parse(raw) : raw;
       if (!result?.ok || !Array.isArray(result.candidates)) {
-        setV20Error('YouTube search failed: ' + String(result?.error ?? 'unknown error'));
+        setV20Error('YouTube search failed: ' + explainYoutubeFailure(result?.error));
         return;
       }
       setV20Candidates(result.candidates);
@@ -389,7 +381,7 @@ function NowPlayingTab(): React.JSX.Element {
       await v20PreviewQueueRef.current.catch(() => undefined);
       const raw = await youtubeV20Assign(appId, gameName, videoId);
       const result = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      if (!result?.ok) { setV20Error('Could not download the selected song: ' + String(result?.error ?? 'unknown error')); return; }
+      if (!result?.ok) { setV20Error('Could not download the selected song: ' + explainYoutubeFailure(result?.error)); return; }
       clearYoutubeV20Pending();
       setV20Open(false);
       setV20SelectedId(null);
@@ -774,6 +766,82 @@ function SettingsTab({ onUiRefresh }: { onUiRefresh: () => void }): React.JSX.El
   const [collectionBusy, setCollectionBusy] = useState(false);
   const [collectionInfo, setCollectionInfo] = useState<string | null>(null);
   const [localizedUi, setLocalizedUi] = useState(state.settings.localized !== false);
+  const [downloaderInfo, setDownloaderInfo] = useState<{ok?: boolean; installed?: boolean; version?: string; source?: string; error?: string; latest_access?: boolean; latest_version?: string; latest_status?: string; latest_error?: string; latest_source?: string} | null>(null);
+  const [downloaderBusy, setDownloaderBusy] = useState(false);
+  const [downloaderMessage, setDownloaderMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    getYtDlpStatus().then(raw => {
+      if (mounted) setDownloaderInfo(typeof raw === 'string' ? JSON.parse(raw) : raw);
+    }).catch(error => { if (mounted) { warn('yt-dlp status failed', error); setDownloaderMessage('Could not check the yt-dlp installation.'); } });
+    return () => { mounted = false; };
+  }, []);
+
+  const onUpdateYtDlp = async () => {
+    if (downloaderBusy) return;
+    setDownloaderBusy(true);
+    setDownloaderMessage(null);
+    try {
+      const raw = await updateYtDlp();
+      const result = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const refresh = await getYtDlpStatus();
+      const status = typeof refresh === 'string' ? JSON.parse(refresh) : refresh;
+      setDownloaderInfo(status);
+      if (!result?.ok) {
+        const messages: Record<string, string> = {
+          yt_dlp_managed_install: 'This yt-dlp installation is managed by your package manager. Update it through Windows winget or the package manager for your Linux distribution.',
+          yt_dlp_update_failed: 'yt-dlp could not update itself. Check your internet connection or update it using the installation method you originally used.',
+          yt_dlp_update_verify_failed: 'Update ran, but the executable version could not be verified. Restart Steam and check the installation.',
+        };
+        setDownloaderMessage(messages[result?.error] ?? explainYoutubeFailure(result?.error));
+      } else if (result.changed) {
+        setDownloaderMessage(`yt-dlp updated from ${result.before} to ${result.after}.`);
+      } else if (status?.latest_status === 'up_to_date') {
+        setDownloaderMessage(`yt-dlp version ${result.after} is up to date.`);
+      } else if (status?.latest_status === 'update_available') {
+        setDownloaderMessage(`yt-dlp is still on ${result.after}; version ${status.latest_version} is available. Try updating via your package manager.`);
+      } else {
+        setDownloaderMessage(`yt-dlp remains on version ${result.after}. Could not confirm whether it is the latest stable release.`);
+      }
+    } catch (error) {
+      warn('yt-dlp updater failed', error);
+      setDownloaderMessage('Unable to run the yt-dlp updater. Check Millennium logs.');
+    } finally { setDownloaderBusy(false); }
+  };
+
+  const onInstallYtDlp = async () => {
+    if (downloaderBusy) return;
+    setDownloaderBusy(true);
+    setDownloaderMessage('Downloading yt-dlp from its official GitHub release…');
+    try {
+      const raw = await installYtDlp();
+      const result = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (!result?.ok) {
+        const messages: Record<string, string> = {
+          yt_dlp_release_unavailable: 'Could not reach the official yt-dlp release. Check your connection and try again.',
+          yt_dlp_asset_unverified: 'The official release does not provide a verified executable for your platform.',
+          yt_dlp_install_download_failed: 'Could not download yt-dlp. Check your network connection or GitHub access.',
+          yt_dlp_install_checksum_failed: 'yt-dlp failed SHA-256 verification. Nothing was installed.',
+          yt_dlp_install_verify_failed: 'The downloaded executable failed its version check. Nothing was installed.',
+          yt_dlp_install_permission: 'Cannot save yt-dlp in the plugin data folder. Check folder permissions.',
+          yt_dlp_install_unsupported: 'This Millennium version cannot download files directly.',
+          yt_dlp_platform_unsupported: 'Automatic installation supports Windows and x86_64 Linux (glibc/musl). Install yt-dlp using your distribution package manager.',
+          platform_unsupported: 'This platform is not yet supported.',
+          yt_dlp_already_installed: 'yt-dlp is already installed. Use Update yt-dlp instead.',
+          yt_dlp_install_failed: 'Unable to install yt-dlp. Check Millennium logs.',
+        };
+        setDownloaderMessage(messages[result?.error] ?? explainYoutubeFailure(result?.error));
+      } else {
+        setDownloaderMessage(`yt-dlp ${result.version} downloaded and installed in the GTS data folder.`);
+      }
+      const refresh = await getYtDlpStatus();
+      setDownloaderInfo(typeof refresh === 'string' ? JSON.parse(refresh) : refresh);
+    } catch (error) {
+      warn('yt-dlp installation failed', error);
+      setDownloaderMessage('Unable to download yt-dlp. Check Millennium logs.');
+    } finally { setDownloaderBusy(false); }
+  };
 
   const onLocalizedToggle = (checked: boolean) => {
     setLocalizedUi(checked);
@@ -861,15 +929,7 @@ function SettingsTab({ onUiRefresh }: { onUiRefresh: () => void }): React.JSX.El
       const raw = await setYouTubeFallbackMusic(url);
       const result = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { ok?: boolean; error?: string; title?: string; file?: string };
       if (!result?.ok) {
-        const reasons: Record<string, string> = {
-          yt_dlp_missing: 'yt-dlp is missing. Install yt-dlp and restart Steam.',
-          invalid_youtube_url: 'Please paste a valid YouTube video link.',
-          download_failed: 'Download failed. Check the video and try updating yt-dlp.',
-          file_size_invalid: 'Audio must be between 1 KB and 50 MB.',
-          windows_only: 'YouTube downloads are supported on Windows in this build.',
-          exec_unsupported: 'Millennium cannot run the downloader.',
-        };
-        setFallbackYouTubeError(reasons[result?.error ?? ''] ?? `Could not set default song: ${result?.error ?? 'unknown error'}`);
+        setFallbackYouTubeError(explainYoutubeFailure(result?.error));
         return;
       }
       const title = result.title || 'YouTube audio';
@@ -971,6 +1031,48 @@ function SettingsTab({ onUiRefresh }: { onUiRefresh: () => void }): React.JSX.El
       <GTSBinarySetting label={t("Loop theme")} description={loop ? t('The theme repeats while you stay on the game page.') : t('The theme plays once and stops.')} checked={loop} onChange={onLoop} />
       <GTSBinarySetting label={t("Stop on game launch")} description={stopOnLaunch ? t('Theme music stops when you launch a game.') : t('Theme music keeps playing when a game starts.')} checked={stopOnLaunch} onChange={onStopOnLaunch} />
       <GTSBinarySetting label={t('Interface language')} description={localizedUi ? t('The plugin uses your Steam language.') : t('The plugin interface stays in English.')} checked={localizedUi} onChange={onLocalizedToggle} />
+      <div style={{ paddingTop: '8px' }}>
+        <div style={{ fontSize: '14px', fontWeight: 600 }}>YouTube downloader</div>
+        <div style={{ fontSize: '12px', color: 'var(--secondary-text-color, rgba(255,255,255,0.5))' }}>
+          {downloaderInfo?.ok
+            ? `yt-dlp ${downloaderInfo.version} (${downloaderInfo.source === 'plugin-data' ? 'GTS data folder' : 'system PATH'})`
+            : downloaderInfo ? 'yt-dlp not found or unavailable.' : 'Checking yt-dlp version and latest stable release…'}
+        </div>
+        {downloaderInfo && (
+          <div role="status" style={{ fontSize: 12, marginTop: 4,
+            color: downloaderInfo.latest_status === 'update_available' ? '#eec77a' : 'var(--secondary-text-color, rgba(255,255,255,0.7))' }}>
+            {downloaderInfo.latest_access && downloaderInfo.latest_version
+              ? downloaderInfo.latest_status === 'not_installed'
+                ? `Latest stable: ${downloaderInfo.latest_version} — Available from GitHub.`
+                : downloaderInfo.latest_status === 'up_to_date'
+                ? `Latest stable: ${downloaderInfo.latest_version} — Up to date (GitHub reachable).`
+                : downloaderInfo.latest_status === 'update_available'
+                  ? `Latest stable: ${downloaderInfo.latest_version} — Update available.`
+                  : downloaderInfo.latest_status === 'newer_than_stable'
+                    ? `Latest stable: ${downloaderInfo.latest_version} — Installed build is newer than stable.`
+                    : `Latest stable: ${downloaderInfo.latest_version} — Comparison unavailable.`
+              : downloaderInfo.latest_error === 'rate_limited'
+                ? 'Could not check the latest stable release (GitHub rate limit). Update availability is unknown.'
+                : downloaderInfo.latest_error === 'invalid_response'
+                  ? 'GitHub returned an unreadable version response. Update availability is unknown.'
+                  : downloaderInfo.latest_error === 'http_unavailable'
+                    ? 'GitHub version check is unavailable in this Millennium installation.'
+                    : 'Could not verify the latest GitHub release (HTTP and curl checks failed). Update availability is unknown.'}
+          </div>
+        )}
+        <div style={{ display: 'flex', gap: '8px', marginTop: '6px' }}>
+          <DialogButtonSecondary disabled={downloaderBusy || !downloaderInfo?.ok} onClick={() => void onUpdateYtDlp()}>
+            {downloaderBusy && downloaderInfo?.ok ? 'Updating yt-dlp…' : 'Update yt-dlp'}
+          </DialogButtonSecondary>
+          {downloaderInfo && !downloaderInfo.ok &&
+            (downloaderInfo.error === 'yt_dlp_missing' || downloaderInfo.error === 'yt_dlp_version_unavailable') && (
+            <DialogButtonSecondary disabled={downloaderBusy} onClick={() => void onInstallYtDlp()}>
+              {downloaderBusy ? 'Downloading yt-dlp…' : 'Download yt-dlp'}
+            </DialogButtonSecondary>
+          )}
+        </div>
+        {downloaderMessage && <div role="status" style={{ fontSize: 12, marginTop: 6 }}>{downloaderMessage}</div>}
+      </div>
       <div style={{ paddingTop: '8px' }}>
         <div style={{ fontSize: '14px', fontWeight: 600 }}>{t('Default theme song')}</div>
         <div style={{ fontSize: '12px', color: 'var(--secondary-text-color, rgba(255,255,255,0.5))' }}>

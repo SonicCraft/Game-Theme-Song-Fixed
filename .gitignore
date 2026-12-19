@@ -10,3 +10,4 @@ build-work/
 .env
 .env.*
 !.env.example
+.millennium/lsp/

@@ -78,6 +78,31 @@ function currentGameId(doc: Document): number | null {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
+/**
+ * Soundtracks have /library/app/<AppID> routes too, but must not receive a
+ * game-page music note. Steam reports soundtrack applications as Music (0x2000).
+ * Prefer Steam's app overview over translated labels or theme-specific DOM.
+ */
+function isSteamMusicApp(doc: Document, appId: number): boolean {
+  for (const view of [window as any, doc.defaultView as any]) {
+    try {
+      const store = view?.appStore;
+      const overview = store?.GetAppOverviewByAppID?.(appId) ?? store?.m_mapApps?.get?.(appId);
+      const type = overview?.app_type ?? overview?.appType ?? overview?.m_eAppType;
+      if (typeof type === 'string' && /^(?:music|soundtrack)$/i.test(type)) return true;
+      const numericType = Number(type);
+      if (Number.isFinite(numericType) && (numericType & 0x2000) !== 0) return true;
+    } catch { /* Steam may be initializing or a popup realm may be inaccessible */ }
+  }
+  return false;
+}
+
+/** Used by Steam's original React music-note hook as well as the DOM fallback. */
+export function isSoundtrackLibraryPage(doc: Document): boolean {
+  const appId = currentGameId(doc);
+  return appId !== null && isSteamMusicApp(doc, appId);
+}
+
 function findSteamClasses(predicate: (module: any) => boolean): Record<string, string> | null {
   try {
     const module = findModule(predicate);
@@ -373,7 +398,8 @@ function registerDocument(doc: Document | null | undefined, name: string): void 
     sync() {
       state.lastSyncedAt = Date.now();
       // Also handle a desktop document that was repurposed for Big Picture.
-      if (!enabled || isBigPictureDocument(doc, name) || currentGameId(doc) === null) {
+      const appId = currentGameId(doc);
+      if (!enabled || isBigPictureDocument(doc, name) || appId === null || isSteamMusicApp(doc, appId)) {
         for (const button of state.buttons.values()) button.remove();
         state.buttons.clear();
         return;

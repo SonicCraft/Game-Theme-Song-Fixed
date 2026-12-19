@@ -1,5 +1,21 @@
 # Fork release history
 
+## [3.0.1] - 2026-12-19
+
+### Added
+- Clearer yt-dlp error messages for search, preview, and download failures.
+- yt-dlp version/latest-release checking, updater, and verified installer in Settings.
+- Experimental Linux support for YouTube searches, previews, downloads, and persistent theme data on supported native Steam/Millennium installations.
+
+### Fixed
+- Music-note button appearing on Steam Soundtrack pages.
+- Incorrectly treating an unverified updater result as confirmation that yt-dlp is current.
+- GitHub version-check fallback and platform-specific downloader paths.
+
+### Notes
+- Linux compatibility remains experimental and has not yet been tested in the live Steam client on Linux.
+- Release asset is the exact maintainer-tested v3.0.1 build (SHA-256: b249f6d8555b555407631efbcbe96f9efe6a6719d5d85e6892ac13216929dfe0).
+
 ## [3.0.0] - 2026-11-04
 
 First public release of the SonicCraft-maintained fork, based on BambooFury's v2.2.0 source. Based on the internally tested v21.4.2 development build, with additional pre-release cleanup hardening.

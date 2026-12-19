@@ -1,0 +1,47 @@
+/** User-facing diagnostics for the fixed error codes emitted by the Lua backend. */
+const youtubeErrorMessages: Record<string, string> = {
+  yt_dlp_missing: 'yt-dlp is unavailable. Use Download yt-dlp in Settings, or install it using your system package manager.',
+  yt_dlp_version_unavailable: 'yt-dlp was found but its version could not be read. Check the installation.',
+  invalid_youtube_url: 'Use a direct YouTube video, Shorts or youtu.be link.',
+  youtube_challenge_failed: 'YouTube challenge solving failed. Update yt-dlp in Settings and check that Deno or another supported JavaScript runtime is installed.',
+  youtube_extraction_failed: 'yt-dlp could not extract this YouTube video. Try updating yt-dlp in Settings.',
+  youtube_login_required: 'YouTube requires sign-in or verification for this video. Try a public video you can access.',
+  youtube_private: 'This video is private and cannot be downloaded without access.',
+  youtube_video_unavailable: 'This YouTube video is unavailable or was removed.',
+  youtube_rate_limited: 'YouTube is temporarily rate-limiting requests. Try again later.',
+  youtube_forbidden: 'YouTube refused access to the audio (HTTP 403). Update yt-dlp or try again later.',
+  youtube_format_unavailable: 'No compatible audio format was available. Try updating yt-dlp.',
+  youtube_network_error: 'Could not reach YouTube reliably. Check your connection and retry.',
+  youtube_too_large: 'The requested audio exceeds the 45 MB download limit.',
+  download_disk_error: 'Cannot write the download. Check free disk space and folder permissions.',
+  download_missing_file: 'yt-dlp returned success but did not create a supported audio file.',
+  download_command_failed: 'Millennium could not run the downloader. Check the installation and logs.',
+  youtube_download_failed: 'The YouTube download failed. Updating yt-dlp in Settings may help.',
+  download_failed: 'The YouTube download failed. Updating yt-dlp in Settings may help.',
+  ffmpeg_failed: 'FFmpeg failed while processing audio. Check that FFmpeg is installed and on PATH.',
+  ffmpeg_missing_or_not_on_path: 'FFmpeg was not found. Install it and restart Steam.',
+  invalid_custom_search: 'Enter a valid YouTube search term (2–120 characters).',
+  youtube_no_results: 'No YouTube results were found for that search.',
+  invalid_audio_size: 'Audio must be between 1 KB and 50 MB.',
+  file_size_invalid: 'Audio must be between 1 KB and 50 MB.',
+  download_unreadable: 'Downloaded audio could not be opened.',
+  invalid_audio_file: 'Downloaded file is not recognized as supported audio.',
+  custom_snapshot_failed: 'Could not back up the previous custom theme. Your existing song was preserved.',
+  custom_write_failed: 'Could not save the replacement audio. Your previous theme was preserved.',
+  custom_backup_failed: 'Could not back up the replacement audio. Your previous theme was restored.',
+  custom_metadata_failed: 'Could not save the theme assignment. Your previous theme was restored.',
+  unsupported_format: 'The downloaded audio format is not supported.',
+  write_failed: 'Could not save the audio file to disk.',
+  busy: 'Another music download or update is in progress. Try again shortly.',
+  search_expired: 'This search selection expired. Search again before confirming.',
+  not_in_search_results: 'That video is no longer in the current search results. Search again.',
+  windows_only: 'This action requires Windows.',
+  platform_unsupported: 'This platform is not yet supported.',
+  yt_dlp_platform_unsupported: 'The automatic installer supports Windows or x86_64 Linux. Install yt-dlp using your system package manager.',
+  exec_unsupported: 'This Millennium version cannot run yt-dlp commands.',
+};
+
+export function explainYoutubeFailure(code: unknown): string {
+  const key = typeof code === 'string' ? code : 'unknown';
+  return youtubeErrorMessages[key] || `Download failed (${key}). Check Millennium logs and the yt-dlp installation.`;
+}
