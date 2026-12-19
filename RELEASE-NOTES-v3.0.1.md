@@ -10,7 +10,7 @@ This release improves YouTube downloader troubleshooting and adds preliminary cr
 - **More robust version checking:** Falls back when the primary GitHub API request fails; an unavailable check is reported as unknown rather than incorrectly showing "up to date".
 - **Linux compatibility (experimental):** Adds Linux-aware paths, execution, theme downloads/previews, and yt-dlp management for supported native Steam/Millennium installations. Windows behavior remains supported. Linux has not yet been live-tested in Steam.
 - **Soundtrack page fix:** Prevents the music-note entry point from appearing on Steam Soundtrack library pages.
-- **Build fixes:** Addresses the updater-response TypeScript parse error and ensures Starlight's output directory exists before packaging.
+- **Build fixes:** Addresses the updater-response TypeScript parse error. When building from source, create the `dist/` output directory before running `npm run build`; Starlight does not create it.
 
 ## Requirements
 
@@ -18,7 +18,7 @@ Steam + Millennium. YouTube downloading requires `yt-dlp`; 15-second previews re
 
 ## Installation
 
-Download `com.bamboofury.game-theme-song.star` from this release, install through Millennium, and restart Steam. Keep a backup of your existing plugin and music data when upgrading. The package identifier remains `com.bamboofury.game-theme-song`.
+Download `game-theme-song-fixed-v3.0.1.star` from this release, install through Millennium, and restart Steam. Keep a backup of your existing plugin and music data when upgrading. The package identifier remains `com.bamboofury.game-theme-song`.
 
 ## Known limitations
 
