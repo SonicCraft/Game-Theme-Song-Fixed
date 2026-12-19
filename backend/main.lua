@@ -39,6 +39,14 @@ end
 local PLUGIN_DIR = norm_path(resolve_plugin_dir())
 
 local function resolve_data_dir()
+    if SEP == '/' then
+        local home = os.getenv('HOME') or ''
+        local xdg = os.getenv('XDG_DATA_HOME') or ''
+        local base = (xdg ~= '' and xdg:sub(1, 1) == '/') and xdg
+            or (home ~= '' and join(home, '.local', 'share'))
+        if not base then base = millennium.steam_path() end
+        return join(base, 'millennium', 'plugins', 'game-theme-song-data')
+    end
     local install = millennium.get_install_path() or ""
     install = install:gsub("/", SEP):gsub(SEP .. "+$", "")
     return install .. SEP .. "plugins" .. SEP .. "game-theme-song-data"
@@ -1416,19 +1424,453 @@ local function gts20_valid_app(app_id)
     return key
 end
 
+function gts20_quote(value)
+    local v = tostring(value or '')
+    if SEP == '/' then return "'" .. v:gsub("'", "'\\''") .. "'" end
+    return '"' .. v .. '"'
+end
+
 local function gts20_exe()
-    if SEP ~= '\\' or not fs or not utils or type(utils.exec) ~= 'function' then return nil end
+    if (SEP ~= '\\' and SEP ~= '/') or not fs or not utils
+        or type(utils.exec) ~= 'function' then return nil end
     if gts20_executable then return gts20_executable end
-    local path = join(DATA_DIR, 'yt-dlp.exe')
-    local exe = (fs.exists and fs.exists(path)) and ('"' .. path .. '"') or 'yt-dlp'
-    local _, status = utils.exec(exe .. ' --version')
-    if status == 0 then gts20_executable = exe; return exe end
+    local local_file = join(DATA_DIR, SEP == '\\' and 'yt-dlp.exe' or 'yt-dlp')
+    local candidates = {}
+    if fs.exists and fs.exists(local_file) then
+        candidates[#candidates + 1] = gts20_quote(local_file)
+    end
+    candidates[#candidates + 1] = 'yt-dlp'
+    for _, executable in ipairs(candidates) do
+        local ran, _, status = pcall(utils.exec, executable .. ' --version 2>&1')
+        if ran and status == 0 then
+            gts20_executable = executable
+            return executable
+        end
+    end
     return nil
 end
 
+-- Downloader diagnostics and manual updater. Keep all new locals inside
+-- an inner function to avoid Lua's 200-locals-per-main-chunk limit.
+-- Downloader diagnostics and manual updater. Keep all new locals inside
+-- an inner function to avoid Lua's 200-locals-per-main-chunk limit.
+GTS_YTDLP_API = (function()
+    local updating = false
+
+    -- The GTS-managed executable is independent of the system package manager.
+    local function release_asset_name()
+        if SEP == '\\' then return 'yt-dlp.exe' end
+        if SEP ~= '/' then return nil end
+        if not utils or type(utils.exec) ~= 'function' then return nil end
+        local ok, arch, status = pcall(utils.exec, 'uname -m 2>&1')
+        if not ok or status ~= 0 or type(arch) ~= 'string'
+            or not arch:lower():find('x86_64', 1, true) then return nil end
+        -- Most Linux distributions use glibc; musl uses its own official build.
+        local ran, libc = pcall(utils.exec, 'ldd --version 2>&1')
+        local musl = ran and type(libc) == 'string'
+            and libc:lower():find('musl', 1, true)
+        return musl and 'yt-dlp_musllinux' or 'yt-dlp_linux'
+    end
+
+    -- Return only fixed error codes; do not expose console output containing
+    -- signed stream URLs, cookies, filesystem paths or access tokens to the UI.
+    function gts_ytdlp_error(output)
+        local msg = type(output) == 'string' and output:lower() or ''
+        if msg:find('confirm you are not a bot', 1, true) or
+           msg:find('sign in to confirm', 1, true) or
+           msg:find('sign in to confirm your age', 1, true) or
+           msg:find('login required', 1, true) or
+           msg:find('cookies', 1, true) or
+           msg:find('members-only', 1, true) then return 'youtube_login_required' end
+        if msg:find('private video', 1, true) or msg:find('video is private', 1, true) then
+            return 'youtube_private'
+        end
+        if msg:find('http error 429', 1, true) or msg:find('too many requests', 1, true) or
+           msg:find('rate limit', 1, true) then return 'youtube_rate_limited' end
+        if msg:find('http error 403', 1, true) or msg:find('403 forbidden', 1, true) then
+            return 'youtube_forbidden'
+        end
+        if msg:find('signature solving', 1, true) or msg:find('challenge solving', 1, true) or
+           msg:find('challenge solver', 1, true) or msg:find('nsig extraction', 1, true) or
+           msg:find('no supported javascript runtime', 1, true) or
+           msg:find('javascript runtime', 1, true) then return 'youtube_challenge_failed' end
+        if msg:find('requested format is not available', 1, true) or
+           msg:find('no video formats found', 1, true) then return 'youtube_format_unavailable' end
+        if msg:find('file is larger than', 1, true) or msg:find('max.filesize', 1, true) then
+            return 'youtube_too_large'
+        end
+        if msg:find('unable to extract', 1, true) or msg:find('player response', 1, true) then
+            return 'youtube_extraction_failed'
+        end
+        if msg:find('video unavailable', 1, true) or msg:find('video is unavailable', 1, true) or
+           msg:find('this video has been removed', 1, true) then return 'youtube_video_unavailable' end
+        if msg:find('timed out', 1, true) or msg:find('connection reset', 1, true) or
+           msg:find('failed to establish a new connection', 1, true) or
+           msg:find('unable to connect', 1, true) or msg:find('name resolution', 1, true) then
+            return 'youtube_network_error'
+        end
+        if msg:find('no space left on device', 1, true) or msg:find('access is denied', 1, true) or
+           msg:find('permission denied', 1, true) then return 'download_disk_error' end
+        if msg:find('ffmpeg', 1, true) or msg:find('ffprobe', 1, true) then
+            return 'ffmpeg_failed'
+        end
+        return 'youtube_download_failed'
+    end
+
+    local function get_version(exe)
+        local ran, output, status = pcall(utils.exec, exe .. ' --version 2>&1')
+        if not ran or status ~= 0 or type(output) ~= 'string' then return nil end
+        return output:match('(%d%d%d%d%.%d%d%.%d%d[%w%.%-]*)')
+    end
+
+    -- Check GitHub's official latest stable release. Millennium's HTTP
+    -- binding is preferred, but it may fail on Steam's network/certificate
+    -- path even when the yt-dlp executable can reach GitHub. In that case,
+    -- try the OS curl executable, then GitHub's release redirect for a
+    -- version-only status. Never assume "up to date" after failed checks.
+    local latest_cache = nil
+    local function latest_stable()
+        local now = os.time()
+        if latest_cache and now >= latest_cache.when
+            and now - latest_cache.when < (latest_cache.ok and 600 or 60) then
+            return latest_cache.version, latest_cache.reason,
+                latest_cache.asset, latest_cache.via
+        end
+
+        local function from_json(body)
+            if type(body) ~= 'string' or #body == 0 or #body > 256 * 1024 then
+                return nil, 'invalid_response'
+            end
+            local parsed_ok, data = pcall(safe_decode, body)
+            if not parsed_ok or type(data) ~= 'table' then
+                return nil, 'invalid_response'
+            end
+            local release = type(data.tag_name) == 'string'
+                and data.tag_name:match('^v?(%d%d%d%d%.%d%d%.%d%d)$') or nil
+            if not release then return nil, 'invalid_response' end
+            -- Only the official GitHub release's SHA256 digest is permitted
+            -- when the Download yt-dlp button installs a binary.
+            local desired = release_asset_name()
+            local asset = nil
+            if desired and type(data.assets) == 'table' then
+                for _, entry in ipairs(data.assets) do
+                    if type(entry) == 'table' and entry.name == desired then
+                        local digest = type(entry.digest) == 'string'
+                            and entry.digest:match('^sha256:(%x+)$') or nil
+                        local bytes = tonumber(entry.size)
+                        if digest and #digest == 64 and bytes and bytes >= 1024 * 1024
+                            and bytes <= 150 * 1024 * 1024 then
+                            asset = {
+                                url='https://github.com/yt-dlp/yt-dlp/releases/download/'
+                                    .. release .. '/' .. desired,
+                                version=release, sha256=digest:lower(), size=bytes
+                            }
+                        end
+                        break
+                    end
+                end
+            end
+            return release, nil, asset
+        end
+
+        local reason = 'http_unavailable'
+        if http and type(http.request) == 'function' then
+            local ok, response = pcall(http.request,
+                'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest', {
+                    method='GET', timeout=8, follow_redirects=true, verify_ssl=true,
+                    user_agent='Game-Theme-Song-Fixed/3.0.1',
+                    headers={Accept='application/vnd.github+json',
+                        ['X-GitHub-Api-Version']='2022-11-28'}
+                })
+            if ok and type(response) == 'table' then
+                local status = tonumber(response.status)
+                if status == 200 then
+                    local version, err, asset = from_json(response.body)
+                    if version then
+                        latest_cache = {when=now,ok=true,version=version,
+                            asset=asset,via='millennium-http'}
+                        return version, nil, asset, 'millennium-http'
+                    end
+                    reason = err or 'invalid_response'
+                elseif status == 403 or status == 429 then
+                    reason = 'rate_limited'
+                else
+                    reason = (status and 'github_http_' .. status)
+                        or 'connection_failed'
+                end
+            else
+                reason = 'connection_failed'
+            end
+        end
+
+        -- Every curl argument is fixed; no user input, shell-expanded paths,
+        -- credentials, or downloaded code is passed to utils.exec here.
+        if utils and type(utils.exec) == 'function' then
+            local curl = SEP == '\\' and 'curl.exe' or 'curl'
+            local common = curl .. ' --silent --show-error --location'
+                .. ' --proto "=https" --connect-timeout 4 --max-time 10'
+            local cmd = common
+                .. ' --fail --header "Accept: application/vnd.github+json"'
+                .. ' --header "User-Agent: Game-Theme-Song-Fixed/3.0.1"'
+                .. ' "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest" 2>&1'
+            local ran, response, status = pcall(utils.exec, cmd)
+            if ran and status == 0 then
+                local version, err, asset = from_json(response)
+                if version then
+                    latest_cache = {when=now,ok=true,version=version,
+                        asset=asset,via='curl-api'}
+                    return version, nil, asset, 'curl-api'
+                end
+                reason = err or 'invalid_response'
+            end
+
+            -- The release redirect does not need an API key or API quota.
+            -- It proves the stable version only, not a binary's checksum.
+            -- The installer still requires verified asset metadata above.
+            local head = common .. ' --head --max-redirs 3'
+                .. ' "https://github.com/yt-dlp/yt-dlp/releases/latest" 2>&1'
+            local head_ok, headers, head_status = pcall(utils.exec, head)
+            if head_ok and head_status == 0 and type(headers) == 'string' then
+                local latest = headers:match('[Ll]ocation:%s*[^\r\n]-/releases/tag/(%d%d%d%d%.%d%d%.%d%d)')
+                if latest then
+                    latest_cache = {when=now,ok=true,version=latest,
+                        via='github-redirect'}
+                    return latest, nil, nil, 'github-redirect'
+                end
+            end
+        end
+        latest_cache = {when=now,ok=false,reason=reason}
+        return nil, reason, nil, nil
+    end
+
+    ---Get the actual yt-dlp executable and version chosen by the plugin.
+    ---@return string JSON {ok,installed,version,source,error}
+    local function status_impl()
+        if SEP ~= '\\' and SEP ~= '/' then return json.encode({ok=false, installed=false, error='platform_unsupported'}) end
+        if not fs or not utils or type(utils.exec) ~= 'function' then
+            return json.encode({ok=false, installed=false, error='exec_unsupported'})
+        end
+        local exe = gts20_exe()
+        if not exe then
+            local latest, reason, _, via = latest_stable()
+            return json.encode({ok=false, installed=false, error='yt_dlp_missing',
+                latest_access=(latest ~= nil), latest_version=latest, latest_source=via,
+                latest_status='not_installed', latest_error=reason})
+        end
+        local version = get_version(exe)
+        if not version then
+            local latest, reason, _, via = latest_stable()
+            return json.encode({ok=false, installed=false, error='yt_dlp_version_unavailable',
+                latest_access=(latest ~= nil), latest_version=latest, latest_source=via,
+                latest_status='not_installed', latest_error=reason})
+        end
+        local result = {ok=true, installed=true, version=version,
+            source=(exe == 'yt-dlp' and 'PATH' or 'plugin-data'),
+            platform=(SEP == '/' and 'linux' or 'windows')}
+        local latest, reason, _, via = latest_stable()
+        if latest then
+            -- yt-dlp releases use YYYY.MM.DD. Compare normalized stable dates.
+            local installed_date = version:match('^(%d%d%d%d%.%d%d%.%d%d)')
+            result.latest_access = true
+            result.latest_version = latest
+            result.latest_source = via
+            if installed_date == latest then result.latest_status = 'up_to_date'
+            elseif installed_date and installed_date < latest then result.latest_status = 'update_available'
+            elseif installed_date then result.latest_status = 'newer_than_stable'
+            else result.latest_status = 'unknown' end
+        else
+            result.latest_access = false
+            result.latest_status = 'unavailable'
+            result.latest_error = reason or 'connection_failed'
+        end
+        return json.encode(result)
+    end
+
+    ---Run the selected yt-dlp binary's official self-updater; do not install
+    ---arbitrary binaries or silently change PATH, permissions or song files.
+    ---@return string JSON {ok,before,after,changed,error}
+    local function update_impl()
+        if SEP ~= '\\' and SEP ~= '/' then return json.encode({ok=false, error='platform_unsupported'}) end
+        if not utils or type(utils.exec) ~= 'function' then
+            return json.encode({ok=false, error='exec_unsupported'})
+        end
+        if updating or resolve_busy or io_busy then return json.encode({ok=false,error='busy'}) end
+        local exe = gts20_exe()
+        if not exe then return json.encode({ok=false,error='yt_dlp_missing'}) end
+        updating = true
+        local ran, response = pcall(function()
+            local before = get_version(exe)
+            if not before then return {ok=false,error='yt_dlp_version_unavailable'} end
+            local called, output, status = pcall(utils.exec, exe .. ' -U 2>&1')
+            if not called or status ~= 0 then
+                local msg = type(output) == 'string' and output:lower() or ''
+                local managed = msg:find('package manager', 1, true) or
+                    msg:find('pip install', 1, true) or msg:find('winget upgrade', 1, true)
+                    or msg:find('pacman', 1, true) or msg:find('apt ', 1, true)
+                    or msg:find('nix', 1, true) or msg:find('pipx', 1, true)
+                return {ok=false,error=(managed and 'yt_dlp_managed_install' or 'yt_dlp_update_failed'),before=before}
+            end
+            local after = get_version(exe)
+            if not after then return {ok=false,error='yt_dlp_update_verify_failed',before=before} end
+            return {ok=true,before=before,after=after,changed=(before ~= after)}
+        end)
+        updating = false
+        if not ran then
+            logger:warn('yt-dlp updater failed unexpectedly; the installed version was not changed by GTS')
+            return json.encode({ok=false,error='yt_dlp_update_failed'})
+        end
+        return json.encode(response)
+    end
+    -- Safe, opt-in bootstrap for machines where yt-dlp is not installed.
+    -- Only the official stable GitHub asset is accepted and verified by its
+    -- GitHub release SHA-256 digest before it can become the active executable.
+    local function install_impl()
+        if SEP ~= '\\' and SEP ~= '/' then return json.encode({ok=false,error='platform_unsupported'}) end
+        if not utils or type(utils.exec) ~= 'function' or not fs
+            or type(fs.create_directories) ~= 'function' or not http
+            or type(http.download) ~= 'function' then
+            return json.encode({ok=false,error='yt_dlp_install_unsupported'})
+        end
+        if updating or resolve_busy or io_busy then
+            return json.encode({ok=false,error='busy'})
+        end
+        if gts20_exe() then return json.encode({ok=false,error='yt_dlp_already_installed'}) end
+        updating = true
+        local ran, reply = pcall(function()
+            local version, reason, asset = latest_stable()
+            if not version then
+                return {ok=false,error='yt_dlp_release_unavailable',reason=reason}
+            end
+            if not release_asset_name() then return {ok=false,error='yt_dlp_platform_unsupported'} end
+            if not asset then return {ok=false,error='yt_dlp_asset_unverified'} end
+            local mkdir_ok = pcall(fs.create_directories, DATA_DIR)
+            if not mkdir_ok or not fs.exists(DATA_DIR) then
+                return {ok=false,error='yt_dlp_install_permission'}
+            end
+            local destination = join(DATA_DIR, SEP == '\\' and 'yt-dlp.exe' or 'yt-dlp')
+            local stem = join(DATA_DIR, 'yt-dlp-install-'
+                .. tostring(os.time()) .. '-' .. tostring(math.random(100000,999999)))
+            local staging = stem .. (SEP == '\\' and '.exe' or '.download')
+            local previous = stem .. '.old'
+            -- POSIX paths are single-quote escaped by gts20_quote. On Windows,
+            -- cmd.exe still requires excluding variable-expansion characters.
+            if SEP == '\\' and (stem:find('["%%!\r\n]')
+                or destination:find('["%%!\r\n]')) then
+                return {ok=false,error='unsupported_install_path'}
+            end
+            local moved_old = false
+            local function cleanup()
+                pcall(os.remove, staging)
+            end
+            local downloaded, info = pcall(http.download, asset.url, staging, {
+                timeout=180, follow_redirects=true, verify_ssl=true,
+                user_agent='Game-Theme-Song-Fixed/3.0.1'
+            })
+            if not downloaded or not fs.exists(staging) then
+                cleanup()
+                return {ok=false,error='yt_dlp_install_download_failed'}
+            end
+            local file = io.open(staging, 'rb')
+            local length = file and file:seek('end') or 0
+            if file then file:close() end
+            if length ~= asset.size then
+                cleanup()
+                return {ok=false,error='yt_dlp_install_download_failed'}
+            end
+            local actual_hash = nil
+            if SEP == '\\' then
+                -- Windows supplies certutil; a failed check prevents execution.
+                local ran, output, status = pcall(utils.exec,
+                    'certutil -hashfile ' .. gts20_quote(staging) .. ' SHA256 2>&1')
+                if ran and status == 0 and type(output) == 'string' then
+                    for line in output:gmatch('[^\r\n]+') do
+                        local compact = line:gsub('%s+', '')
+                        if #compact == 64 and compact:match('^%x+$') then
+                            actual_hash = compact:lower(); break
+                        end
+                    end
+                end
+            else
+                local cmd = 'sha256sum ' .. gts20_quote(staging) .. ' 2>&1'
+                local ran, output, status = pcall(utils.exec, cmd)
+                if not ran or status ~= 0 then
+                    ran, output, status = pcall(utils.exec,
+                        'shasum -a 256 ' .. gts20_quote(staging) .. ' 2>&1')
+                end
+                if ran and status == 0 and type(output) == 'string' then
+                    actual_hash = output:match('^(%x+)')
+                    if actual_hash then actual_hash = actual_hash:lower() end
+                end
+            end
+            if not actual_hash or actual_hash ~= asset.sha256 then
+                cleanup()
+                return {ok=false,error='yt_dlp_install_checksum_failed'}
+            end
+            if SEP == '/' then
+                local ch_ok, _, ch_status = pcall(utils.exec,
+                    'chmod 700 ' .. gts20_quote(staging) .. ' 2>&1')
+                if not ch_ok or ch_status ~= 0 then
+                    cleanup(); return {ok=false,error='yt_dlp_install_permission'}
+                end
+            end
+            local staged_version = get_version(gts20_quote(staging))
+            if staged_version ~= version then
+                cleanup()
+                return {ok=false,error='yt_dlp_install_verify_failed'}
+            end
+            -- Preserve any invalid existing file until installation is complete.
+            if fs.exists(destination) then
+                if not os.rename(destination, previous) then
+                    cleanup()
+                    return {ok=false,error='yt_dlp_install_permission'}
+                end
+                moved_old = true
+            end
+            if not os.rename(staging, destination) then
+                if moved_old then pcall(os.rename, previous, destination) end
+                cleanup()
+                return {ok=false,error='yt_dlp_install_permission'}
+            end
+            local final_version = get_version(gts20_quote(destination))
+            if final_version ~= version then
+                pcall(os.remove, destination)
+                if moved_old then pcall(os.rename, previous, destination) end
+                return {ok=false,error='yt_dlp_install_verify_failed'}
+            end
+            if moved_old then pcall(os.remove, previous) end
+            -- Discard a cached PATH lookup after installation.
+            gts20_executable = nil
+            return {ok=true,version=version,source='plugin-data'}
+        end)
+        updating = false
+        if not ran then
+            logger:warn('yt-dlp verified installation failed: ' .. tostring(reply))
+            return json.encode({ok=false,error='yt_dlp_install_failed'})
+        end
+        return json.encode(reply)
+    end
+    return { status=status_impl, update=update_impl, install=install_impl }
+end)()
+
+---@ffi
+---Report the yt-dlp executable and installed version used by Game Theme Song.
+---@return string JSON response
+function gts_ytdlp_status() return GTS_YTDLP_API.status() end
+
+---@ffi
+---Use yt-dlp's own updater to refresh the installed executable.
+---@return string JSON response
+function gts_ytdlp_update() return GTS_YTDLP_API.update() end
+
+---@ffi
+---Download and SHA-256 verify an official Windows/Linux yt-dlp into GTS data.
+---@return string JSON response
+function gts_ytdlp_install() return GTS_YTDLP_API.install() end
+
 local function gts20_safe_path(stem)
-    -- cmd.exe expands % and ! even in double-quoted strings.
-    return not stem:find('["%%!\r\n]')
+    -- Windows cmd.exe expands environment variables even inside double quotes.
+    -- Linux file paths are passed through gts20_quote instead.
+    return SEP ~= '\\' or not stem:find('["%%!\r\n]')
 end
 
 local function gts20_safe_name(game_name)
@@ -1635,7 +2077,7 @@ local function gts20_collect_results(game_name, custom_query)
         local limit = manual and 15 or 7
         local cmd = exe .. ' --ignore-errors --quiet --no-warnings --flat-playlist'
            .. ' --dump-single-json --socket-timeout 15 --retries 1 --playlist-end ' .. limit
-           .. ' "ytsearch' .. limit .. ':' .. query .. '" > "' .. metadata_path .. '"'
+           .. ' "ytsearch' .. limit .. ':' .. query .. '" > ' .. gts20_quote(metadata_path)
         -- Even an exception in the shell or JSON parser must not strand a job.
         local ran, _, status = pcall(utils.exec, cmd)
         local decoded_ok, data = pcall(function()
@@ -1781,22 +2223,24 @@ local function gts20_download(app_id, game_name, video_id, title, as_custom)
     local temp_stem, stem_err = gts20_work_new('audio', key)
     if not temp_stem then return nil, stem_err end
     local function run_download_attempt()
-    local cmd = exe .. ' --quiet --no-warnings --no-playlist --no-progress --no-part'
+    local cmd = exe .. ' --no-playlist --no-progress --no-part'
        .. ' --no-mtime --socket-timeout 20 --retries 2 --fragment-retries 2'
        .. ' --max-filesize 45M -f "bestaudio[ext=m4a]/bestaudio"'
-       .. ' -o "' .. temp_stem .. '.%(ext)s"'
+       .. ' -o ' .. gts20_quote(temp_stem .. '.%(ext)s')
        .. ' "https://www.youtube.com/watch?v=' .. video_id .. '"'
-    local ran, _, status = pcall(utils.exec, cmd)
+    local ran, output, status = pcall(utils.exec, cmd .. ' 2>&1')
     local source, ext, failure
-    if not ran or status ~= 0 then
-        failure = 'youtube_download_failed'
+    if not ran then
+        failure = 'download_command_failed'
+    elseif status ~= 0 then
+        failure = gts_ytdlp_error(output)
     else
         for _, e in ipairs({'m4a','webm','mp3','ogg','wav','flac'}) do
             local candidate = temp_stem .. '.' .. e
             if fs.exists(candidate) then source, ext = candidate, e; break end
         end
         if not source then
-            failure = 'youtube_download_failed'
+            failure = 'download_missing_file'
         else
             local checked, valid = pcall(function()
                 local opened = io.open(source, 'rb')
@@ -2300,22 +2744,22 @@ local function gts20_preview_download(key, video_id)
         .. tostring(math.random(100000, 999999))
     local base = join(gts20_preview_scratch_dir, job_name)
     if not gts20_safe_path(base) then return nil, 'unsupported_install_path' end
-    local ffmpeg_in_data = join(DATA_DIR, 'ffmpeg.exe')
+    local ffmpeg_in_data = join(DATA_DIR, SEP == '\\' and 'ffmpeg.exe' or 'ffmpeg')
     local ffmpeg_flag = ''
     if fs.exists(ffmpeg_in_data) then
         if not gts20_safe_path(ffmpeg_in_data) then return nil, 'unsupported_install_path' end
-        ffmpeg_flag = ' --ffmpeg-location "' .. ffmpeg_in_data .. '"'
+        ffmpeg_flag = ' --ffmpeg-location ' .. gts20_quote(ffmpeg_in_data)
     end
     -- yt-dlp delegates section downloads and mp3 transcoding to ffmpeg.
     -- The *0-15 range is deliberately applied BEFORE audio extraction.
-    local cmd = exe .. ' --quiet --no-warnings --no-playlist --no-progress --no-part --no-mtime'
+    local cmd = exe .. ' --no-playlist --no-progress --no-part --no-mtime'
        .. ' --socket-timeout 20 --retries 2 --fragment-retries 2'
        .. ' --download-sections "*0-15" -f "bestaudio[ext=m4a]/bestaudio"'
        .. ' --extract-audio --audio-format mp3 --audio-quality 5'
-       .. ffmpeg_flag .. ' -o "' .. base .. '.%(ext)s"'
+       .. ffmpeg_flag .. ' -o ' .. gts20_quote(base .. '.%(ext)s')
        .. ' "https://www.youtube.com/watch?v=' .. video_id .. '"'
     -- Catch errors thrown by exec, so even that failure path gets cleanup.
-    local ran, _, status = pcall(utils.exec, cmd)
+    local ran, output, status = pcall(utils.exec, cmd .. ' 2>&1')
     local output = base .. '.mp3'
     if not ran or status ~= 0 or not fs.exists(output) then
         gts20_preview_cleanup_job(job_name, base)
@@ -2323,7 +2767,9 @@ local function gts20_preview_download(key, video_id)
         if (not ffmpeg_ran or ffmpeg_status ~= 0) and not fs.exists(ffmpeg_in_data) then
             return nil, 'ffmpeg_missing_or_not_on_path'
         end
-        return nil, 'preview_download_failed'
+        if not ran then return nil, 'download_command_failed' end
+        if status ~= 0 then return nil, gts_ytdlp_error(output) end
+        return nil, 'download_missing_file'
     end
     local file = io.open(output, 'rb')
     if not file then
@@ -2667,7 +3113,7 @@ end
 ---@param video_url string Youtube URL
 ---@return string JSON { ok, title, error }
 function set_youtube_custom_music(app_id, game_name, video_url)
-    if SEP ~= '\\' then return json.encode({ok=false, error='windows_only'}) end
+    if SEP ~= '\\' and SEP ~= '/' then return json.encode({ok=false, error='platform_unsupported'}) end
     if not fs or not utils or type(utils.exec) ~= 'function' then
         return json.encode({ok=false, error='exec_unsupported'})
     end
@@ -2682,28 +3128,23 @@ function set_youtube_custom_music(app_id, game_name, video_url)
     end
     local ok, res = pcall(function()
         ensure_data_dir()
-        -- Prefer a user-provided executable in the persistent data directory,
-        -- otherwise resolve yt-dlp from the Windows PATH.
-        local executable = 'yt-dlp'
-        local local_exe = join(DATA_DIR, 'yt-dlp.exe')
-        if fs.exists(local_exe) then executable = '"' .. local_exe .. '"' end
-        local check, status = utils.exec(executable .. ' --version')
-        if status ~= 0 then return result(false, 'yt_dlp_missing') end
+        local executable = gts20_exe()
+        if not executable then return result(false, 'yt_dlp_missing') end
 
         local nonce = tostring(os.time()) .. '_' .. tostring(math.random(100000,999999))
         local stem = join(DATA_DIR, 'gts_youtube_' .. key .. '_' .. nonce)
         -- Steam and Millennium installation paths are local, but Windows cmd.exe
         -- would interpret these characters even inside double quotes.
-        if stem:find('["%%!\r\n]') then return result(false, 'unsupported_install_path') end
+        if SEP == '\\' and stem:find('["%%!\r\n]') then return result(false, 'unsupported_install_path') end
         local template = stem .. '.%(ext)s'
         local canonical = 'https://www.youtube.com/watch?v=' .. id
         local cmd = executable
-          .. ' --quiet --no-warnings --no-playlist --no-progress --no-part'
+          .. ' --no-playlist --no-progress --no-part'
           .. ' --no-mtime --socket-timeout 20 --retries 2 --fragment-retries 2'
           .. ' --max-filesize 45M --write-info-json'
           .. ' -f "bestaudio[ext=m4a]/bestaudio"'
-          .. ' -o "' .. template .. '" "' .. canonical .. '"'
-        local _, download_status = utils.exec(cmd)
+          .. ' -o ' .. gts20_quote(template) .. ' "' .. canonical .. '"'
+        local download_output, download_status = utils.exec(cmd .. ' 2>&1')
         local source, ext
         for _, candidate in ipairs({'m4a', 'webm', 'opus', 'ogg', 'mp3', 'aac', 'flac', 'wav'}) do
             local file = stem .. '.' .. candidate
@@ -2713,7 +3154,7 @@ function set_youtube_custom_music(app_id, game_name, video_url)
         if download_status ~= 0 or not source then
             if source then pcall(fs.remove, source) end
             pcall(fs.remove, metadata_file)
-            return result(false, 'download_failed')
+            return result(false, download_status ~= 0 and gts_ytdlp_error(download_output) or 'download_missing_file')
         end
         local metadata = safe_decode(read_file(metadata_file) or '')
         pcall(fs.remove, metadata_file)
@@ -2845,28 +3286,25 @@ function set_youtube_fallback_music(video_url)
     local function result(ok, error, title, filename)
         return json.encode({ok=ok, error=error, title=title, file=filename})
     end
-    if SEP ~= "\\" then return result(false, 'windows_only') end
+    if SEP ~= "\\" and SEP ~= "/" then return result(false, 'platform_unsupported') end
     if not fs or not utils or type(utils.exec) ~= 'function' then return result(false, 'exec_unsupported') end
     local id = gts_video_id(video_url)
     if not id then return result(false, 'invalid_youtube_url') end
     local ok, res = pcall(function()
         ensure_data_dir()
-        local executable = 'yt-dlp'
-        local local_exe = join(DATA_DIR, 'yt-dlp.exe')
-        if fs.exists(local_exe) then executable = '"' .. local_exe .. '"' end
-        local _, check_status = utils.exec(executable .. ' --version')
-        if check_status ~= 0 then return result(false, 'yt_dlp_missing') end
+        local executable = gts20_exe()
+        if not executable then return result(false, 'yt_dlp_missing') end
         local nonce = tostring(os.time()) .. '_' .. tostring(math.random(100000,999999))
         local stem = join(DATA_DIR, 'gts_youtube_fallback_' .. nonce)
-        if stem:find('["%%!\r\n]') then return result(false, 'unsupported_install_path') end
+        if SEP == '\\' and stem:find('["%%!\r\n]') then return result(false, 'unsupported_install_path') end
         local cmd = executable
-            .. ' --quiet --no-warnings --no-playlist --no-progress --no-part'
+            .. ' --no-playlist --no-progress --no-part'
             .. ' --no-mtime --socket-timeout 20 --retries 2 --fragment-retries 2'
             .. ' --max-filesize 45M --write-info-json'
             .. ' -f "bestaudio[ext=m4a]/bestaudio"'
-            .. ' -o "' .. stem .. '.%(ext)s"'
+            .. ' -o ' .. gts20_quote(stem .. '.%(ext)s')
             .. ' "https://www.youtube.com/watch?v=' .. id .. '"'
-        local _, status = utils.exec(cmd)
+        local download_output, status = utils.exec(cmd .. ' 2>&1')
         local source, ext
         for _, candidate in ipairs({'m4a', 'webm', 'opus', 'ogg', 'mp3', 'aac', 'flac', 'wav'}) do
             local candidate_path = stem .. '.' .. candidate
@@ -2877,7 +3315,7 @@ function set_youtube_fallback_music(video_url)
         pcall(fs.remove, metadata_file)
         if status ~= 0 or not source then
             if source then pcall(fs.remove, source) end
-            return result(false, 'download_failed')
+            return result(false, status ~= 0 and gts_ytdlp_error(download_output) or 'download_missing_file')
         end
         local file = io.open(source, 'rb')
         if not file then pcall(fs.remove, source); return result(false, 'read_failed') end

@@ -4,7 +4,7 @@ A fork of [BambooFury/Game-Theme-Song](https://github.com/BambooFury/Game-Theme-
 
 _**Disclaimer: I don't know how to make a plugin for millennium. I just had a free trial with ChatGPT and some time to burn. What I know is that it works. If you don't like AI, oh well.**_
 
-**Current version: v3.0.0**. Based on original upstream v2.2.0.
+**Current version: v3.0.1**. Based on original upstream v2.2.0.
 
 ## Features
 
@@ -16,14 +16,18 @@ _**Disclaimer: I don't know how to make a plugin for millennium. I just had a fr
 - Supports global and per-game playback volume, looping, length limits, fades, and a default fallback theme. - Added per game volume control and a more fine tuned audio fade slider.
 
 
+- Clearer YouTube download diagnostics and updater controls in Settings.
+- Experimental Linux compatibility for theme discovery, previews, downloads, and data paths.
+
 ## Requirements
 
-- Steam on Windows with [Millennium](https://steambrew.app/).
+- Steam on Windows, or native Steam on a supported Linux distribution, with [Millennium](https://steambrew.app/). Linux support is experimental.
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) for YouTube search and downloads.
 - [FFmpeg](https://ffmpeg.org/) for 15-second audio previews and conversion.
+- A supported JavaScript runtime (Deno recommended) for reliable YouTube extraction.
 - Node.js and npm **only to build from source**.
 
-Ensure yt-dlp and ffmpeg are accessible to the plugin. Restart Steam after installing or updating them.
+Settings includes yt-dlp status, version/update checks, and an install button if yt-dlp is missing. Ensure yt-dlp and FFmpeg are accessible to the plugin; restart Steam after updating dependencies. On Linux, package-manager installations of yt-dlp may require updates through the distribution package manager. Linux functionality still needs live testing.
 
 ## Build from source
 
@@ -37,7 +41,7 @@ The resulting `.star` should be in `dist/`. Install it as a Millennium plugin an
 
 ## Versioning
 
-The release version uses `MAJOR.MINOR.PATCH`; current version is `3.0.0`. This is the first public fork release.
+The release version uses `MAJOR.MINOR.PATCH`; current version is `3.0.1`.
 
 ## Credits and license
 
