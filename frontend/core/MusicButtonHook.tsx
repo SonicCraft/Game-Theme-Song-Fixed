@@ -1,5 +1,6 @@
 import { findModule } from 'millennium';
 import { openManagerPopup } from '../settings/managerPopups';
+import { isSoundtrackLibraryPage } from './GamePageMusicNote';
 
 let cachedClasses: Record<string, string> | null = null;
 
@@ -12,6 +13,9 @@ function appButtonClasses(): Record<string, string> | null {
 }
 
 const MusicButton = () => {
+  // Steam Music (soundtrack) applications also have /library/app/<AppID> pages.
+  // This original @ffi hook must be guarded alongside our DOM fallback.
+  if (isSoundtrackLibraryPage(document)) return null;
   const classes = appButtonClasses();
   if (!classes?.MenuButtonContainer || !classes?.MenuButton) return null;
   return (
