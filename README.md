@@ -34,14 +34,23 @@ Settings includes yt-dlp status, version/update checks, and an install button if
 ```powershell
 npm install
 npm run version:check
+New-Item -ItemType Directory -Force -Path dist | Out-Null   # Linux/macOS: mkdir -p dist
 npm run build
 ```
 
-The resulting `.star` should be in `dist/`. Install it as a Millennium plugin and fully restart Steam. Keep a backup of your existing `.star` and local music before upgrading.
+`npm run build` fails if `dist/` does not exist. The resulting `dist/com.bamboofury.game-theme-song.star` is the same kind of package published on the Releases page as `game-theme-song-fixed-vX.Y.Z.star`; a local rebuild is not byte-identical to a published release. Install it as a Millennium plugin and fully restart Steam. Keep a backup of your existing `.star` and local music before upgrading.
+
+## Installing a release
+
+Download `game-theme-song-fixed-vX.Y.Z.star` from the [Releases](https://github.com/SonicCraft/Game-Theme-Song-Fixed/releases) page, install it through Millennium, and fully restart Steam. The plugin ID stays `com.bamboofury.game-theme-song`, so it replaces the existing install. Back up your existing `.star` and music data first.
 
 ## Versioning
 
 The release version uses `MAJOR.MINOR.PATCH`; current version is `3.0.1`.
+
+## Developer documentation
+
+See [`CLAUDE.md`](CLAUDE.md), [`docs/PROJECT-KNOWLEDGE.md`](docs/PROJECT-KNOWLEDGE.md) and [`docs/LINUX-TEST-MATRIX.md`](docs/LINUX-TEST-MATRIX.md).
 
 ## Credits and license
 
