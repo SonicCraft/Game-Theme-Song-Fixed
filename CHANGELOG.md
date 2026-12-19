@@ -1,5 +1,13 @@
 # Fork release history
 
+## [3.0.2](https://github.com/SonicCraft/Game-Theme-Song-Fixed/compare/v3.0.1...v3.0.2) (2026-12-19)
+
+
+### Documentation
+
+* add CLAUDE.md and move project docs into docs/ ([6068dbf](https://github.com/SonicCraft/Game-Theme-Song-Fixed/commit/6068dbf8222146540632eed6eee5f775b1c17bdd))
+* add CLAUDE.md and move project docs into docs/ ([34da8d3](https://github.com/SonicCraft/Game-Theme-Song-Fixed/commit/34da8d356f26f5bd7ba316145ab527186fd709d9))
+
 ## [3.0.1] - 2026-12-19
 
 ### Added
